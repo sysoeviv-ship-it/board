@@ -572,7 +572,7 @@ async function openToken(net, address){
     <span class="full">${esc(token.name)}</span>
     <span class="px">${price(a.price_usd)}<span class="full"> USD</span></span>
     <span class="meta">
-      сеть ${esc(net)} · ${esc(shortAddr(address))}<button class="copy" id="copy-addr">копировать</button><br>
+      сеть ${esc(net)} · ${esc(shortAddr(address))}<button class="copy" id="copy-addr">адрес</button><button class="copy" id="copy-board" title="Скопировать строку для «+ пара» на борде">для борда</button><br>
       объём 24ч ${money(a.volume_usd?.h24)} · FDV ${money(a.fdv_usd)}
     </span>`;
   $('sec-token').hidden = false;
@@ -584,7 +584,25 @@ async function openToken(net, address){
     catch(e){ window.prompt('Адрес:', address); return; }
     b.textContent = 'скопировано';
     b.classList.add('done');
-    setTimeout(() => { b.textContent = 'копировать'; b.classList.remove('done'); }, 1500);
+    setTimeout(() => { b.textContent = 'адрес'; b.classList.remove('done'); }, 1500);
+  });
+
+  $('copy-board').addEventListener('click', async () => {
+    const b = $('copy-board');
+    const p = pools.find(x => x.address === pool);
+    if (!p){ b.textContent = 'выберите пул'; setTimeout(() => { b.textContent = 'для борда'; }, 1500); return; }
+
+    // если наш токен в паре второй — борду нужна пометка /quote
+    const first = String(p.name).split('/')[0].trim().split(/\s+/)[0].toLowerCase();
+    const side = first === String(token.symbol).toLowerCase() ? '' : '/quote';
+    const line = `DEX:${token.net}/${p.address}${side}`;
+
+    try{ await navigator.clipboard.writeText(line); }
+    catch(e){ window.prompt('Вставьте это в «+ пара» на борде:', line); return; }
+
+    b.textContent = 'скопировано';
+    b.classList.add('done');
+    setTimeout(() => { b.textContent = 'для борда'; b.classList.remove('done'); }, 1800);
   });
 
   const inc = {};
