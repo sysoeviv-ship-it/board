@@ -295,12 +295,12 @@
 <nav class="tabs" id="tabs" role="tablist" aria-label="Списки"></nav>
 
 <div class="addbar" id="addbar" hidden>
-  <input id="add-ticker" placeholder="XMR / BYBITF:XAG" autocomplete="off" spellcheck="false">
+  <input id="add-ticker" placeholder="XMR / BYBITF:XAG / DEX:bsc/0x…" autocomplete="off" spellcheck="false">
   <input id="add-name" placeholder="Название (необязательно)" autocomplete="off">
   <button class="btn" id="add-go">добавить</button>
   <button class="btn" id="add-close">закрыть</button>
   <span class="add-msg" id="add-msg"></span>
-  <span class="add-hint">Пара добавится в открытый список. Без префикса — перебор: спот Binance, спот Bybit, бессрочные Bybit. Префиксом можно задать источник: BINANCE:, BYBIT:, BYBITF:</span>
+  <span class="add-hint">Пара добавится в открытый список. Без префикса — перебор: спот Binance, спот Bybit, бессрочные Bybit. Префиксом можно задать источник: BINANCE:, BYBIT:, BYBITF:. Монеты, которых нет на биржах, берутся с DEX по адресу пула: DEX:сеть/адрес_пула, и допиской /quote, если монета в паре вторая. Адрес пула смотрите на странице «ончейн».</span>
 </div>
 
 <main class="board" id="board"></main>
@@ -335,7 +335,15 @@ const DEFAULTS = [
 ];
 
 const DEFAULT_VENUES = ['binance','bybit','bybitf'];
-const VENUE_LABEL = { binance:'Binance', bybit:'Bybit', bybitf:'Bybit · Ф' };
+const VENUE_LABEL = { binance:'Binance', bybit:'Bybit', bybitf:'Bybit · Ф', gt:'DEX' };
+
+/* Ончейн-источник: тот же, что на странице пулов. Ключ, если он
+   там сохранён, подхватывается автоматически — origin один. */
+const GT_FREE  = 'https://api.geckoterminal.com/api/v2';
+const GT_KEYED = 'https://api.coingecko.com/api/v3/onchain';
+function gtKey(){
+  try{ return localStorage.getItem('onchain.cgkey.v1') || ''; }catch(e){ return ''; }
+}
 
 const STORE_KEY = 'board.lists.v1';
 const OLD_KEY   = 'board.assets.v1';   // одиночный список из прежней версии
@@ -343,11 +351,11 @@ const DATA_KEY  = 'board.data.v1';
 
 /* spot — интервал Binance, bybit — интервал Bybit (спот и контракты) */
 const RANGES = {
-  '1D': { spot:'15m', bybit:'15',  limit:96  },
-  '1W': { spot:'2h',  bybit:'120', limit:84  },
-  '1M': { spot:'4h',  bybit:'240', limit:180 },
-  '3M': { spot:'12h', bybit:'720', limit:180 },
-  '1Y': { spot:'1d',  bybit:'D',   limit:365 },
+  '1D': { spot:'15m', bybit:'15',  limit:96,  gtUnit:'minute', gtAgg:15, gtLimit:96  },
+  '1W': { spot:'2h',  bybit:'120', limit:84,  gtUnit:'hour',   gtAgg:1,  gtLimit:168 },
+  '1M': { spot:'4h',  bybit:'240', limit:180, gtUnit:'hour',   gtAgg:4,  gtLimit:180 },
+  '3M': { spot:'12h', bybit:'720', limit:180, gtUnit:'hour',   gtAgg:12, gtLimit:180 },
+  '1Y': { spot:'1d',  bybit:'D',   limit:365, gtUnit:'day',    gtAgg:1,  gtLimit:365 },
 };
 
 /* ============================================================
@@ -474,6 +482,27 @@ async function fetchCloses(venue, ticker, r){
     if (!Array.isArray(rows) || rows.length < 2) throw new Error('empty');
     return rows.map(k => parseFloat(k[4])).reverse();
   }
+  /* Пул на DEX: тикер вида «bsc/0xПУЛ», в конце необязательное
+     «/quote», если нужная монета в паре вторая. */
+  if (venue === 'gt'){
+    const [net, poolAddr, side] = String(ticker).split('/');
+    if (!net || !poolAddr) throw new Error('bad pool');
+
+    const key = gtKey();
+    const path = `/networks/${net}/pools/${poolAddr}/ohlcv/${r.gtUnit}`
+               + `?aggregate=${r.gtAgg}&limit=${r.gtLimit}&currency=usd`
+               + `&token=${side === 'quote' ? 'quote' : 'base'}`;
+    const url = key
+      ? GT_KEYED + path + '&x_cg_demo_api_key=' + encodeURIComponent(key)
+      : GT_FREE + path;
+
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('http ' + res.status);
+    const rows = (await res.json())?.data?.attributes?.ohlcv_list;
+    if (!Array.isArray(rows) || rows.length < 2) throw new Error('empty');
+    return rows.slice().reverse().map(k => parseFloat(k[4]));   // приходят от новых к старым
+  }
+
   throw new Error('unknown venue');
 }
 
@@ -833,8 +862,25 @@ const addName = document.getElementById('add-name');
 const addMsg = document.getElementById('add-msg');
 
 function parseInput(raw){
-  let s = raw.trim().toUpperCase().replace(/\s+/g, '');
-  if (!s) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // DEX:сеть/адрес_пула[/quote] — регистр адреса для non-EVM важен, не трогаем
+  const dex = trimmed.match(/^(?:DEX|GT)\s*:\s*(.+)$/i);
+  if (dex){
+    const parts = dex[1].split('/').filter(Boolean);
+    if (parts.length < 2) return null;
+    const net = parts[0].toLowerCase();
+    const addr = /^0x[a-fA-F0-9]{40}$/.test(parts[1]) ? parts[1].toLowerCase() : parts[1];
+    const side = (parts[2] || '').toLowerCase() === 'quote' ? 'quote' : '';
+    return {
+      tickers: [net + '/' + addr + (side ? '/quote' : '')],
+      venues: ['gt'],
+      base: addr.slice(0, 6) + '…',
+    };
+  }
+
+  let s = trimmed.toUpperCase().replace(/\s+/g, '');
   let venues = null;
   // BYBITF должен проверяться раньше BYBIT
   const m = s.match(/^(BINANCE|BYBITF|BYBIT)[:\/](.+)$/);
