@@ -288,6 +288,7 @@
     <button data-range="1Y" aria-pressed="false">1Г</button>
   </div>
   <a class="btn" href="./onchain.html" style="text-decoration:none">ончейн</a>
+  <button class="btn" id="btn-refresh" title="Перезапросить всё, включая ончейн-плитки">обновить</button>
   <button class="btn" id="btn-add">+ пара</button>
   <button class="btn" id="btn-edit" aria-pressed="false">изменить</button>
 </header>
@@ -338,7 +339,11 @@ const DEFAULT_VENUES = ['binance','bybit','bybitf'];
 const VENUE_LABEL = { binance:'Binance', bybit:'Bybit', bybitf:'Bybit · Ф', gt:'DEX' };
 
 /* Ончейн-источник: тот же, что на странице пулов. Ключ, если он
-   там сохранён, подхватывается автоматически — origin один. */
+   там сохранён, подхватывается автоматически — origin один.
+
+   У CoinGecko месячный потолок вызовов, поэтому DEX-плитки
+   не участвуют в общем цикле обновления: они запрашиваются при
+   загрузке страницы, при смене периода и по кнопке «обновить». */
 const GT_FREE  = 'https://api.geckoterminal.com/api/v2';
 const GT_KEYED = 'https://api.coingecko.com/api/v3/onchain';
 function gtKey(){
@@ -465,6 +470,25 @@ function dropCache(){
    ============================================================ */
 const QUOTES = ['USDT','USDC','USD1','FDUSD','USD','BTC','ETH'];
 const plainTicker = t => t.replace('_', '');
+const isDex = a => (a.venues && a.venues[0] === 'gt') || (a._hit && a._hit.venue === 'gt');
+
+/* Имя пула вида «SLVon / USDT 1%» — берём из него тикер нужной стороны,
+   чтобы на плитке стоял он, а не кусок адреса. Вызывается один раз,
+   при добавлении. */
+async function gtSymbol(net, poolAddr, side){
+  const key = gtKey();
+  const path = `/networks/${net}/pools/${poolAddr}`;
+  const url = key
+    ? GT_KEYED + path + '?x_cg_demo_api_key=' + encodeURIComponent(key)
+    : GT_FREE + path;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('http ' + res.status);
+  const name = (await res.json())?.data?.attributes?.name || '';
+  const parts = name.split('/').map(s => s.trim()).filter(Boolean);
+  if (!parts.length) throw new Error('no name');
+  const want = side === 'quote' ? parts[1] : parts[0];
+  return (want || '').split(/\s+/)[0];          // отбрасываем размер комиссии
+}
 
 async function fetchCloses(venue, ticker, r){
   if (venue === 'binance'){
@@ -557,10 +581,17 @@ function sparkline(closes, dir){
   </svg>`;
 }
 
-/* Ссылка на график TradingView.
-   Контракты Bybit там называются BYBIT:XAGUSDT.P, а не BYBITF:… —
-   bybitf это моё внутреннее имя источника, биржи с таким именем нет. */
+/* Куда ведёт клик по плитке.
+   Биржевые идут на TradingView; контракты Bybit называются там
+   BYBIT:XAGUSDT.P, а не BYBITF:… — bybitf это внутреннее имя
+   источника, биржи с таким именем нет.
+   Ончейн-плитки идут на GeckoTerminal: пулов DEX на TradingView
+   нет, а там график строится по тем же данным, что и плитка. */
 function tvLink(venue, ticker){
+  if (venue === 'gt'){
+    const [net, poolAddr] = String(ticker).split('/');
+    return `https://www.geckoterminal.com/${net}/pools/${poolAddr}`;
+  }
   const sym = plainTicker(ticker);
   if (venue === 'bybitf') return `https://www.tradingview.com/chart/?symbol=BYBIT:${sym}.P`;
   return `https://www.tradingview.com/chart/?symbol=${venue.toUpperCase()}:${sym}`;
@@ -653,6 +684,7 @@ function render(){
         <span class="ctrl">
           <button type="button" data-act="left"  title="Левее">◀</button>
           <button type="button" data-act="right" title="Правее">▶</button>
+          <button type="button" data-act="rename" title="Переименовать">✎</button>
           <button type="button" data-act="move"  title="В другой список">⇄</button>
           <button type="button" data-act="del" class="del" title="Удалить">×</button>
         </span>
@@ -668,13 +700,20 @@ function renderAll(){ renderTabs(); render(); }
 /* ============================================================
    ОБНОВЛЕНИЕ — только открытый список
    ============================================================ */
-async function refresh(){
+async function refresh(force){
   const r = RANGES[range];
   const list = assets();
   if (!list.length){ status.textContent = 'список пуст'; return; }
 
   status.textContent = 'обновление…';
-  const results = await Promise.all(list.map(a => resolve(a, r).catch(() => null)));
+
+  const results = await Promise.all(list.map(a => {
+    // ончейн-плитки обновляем только по запросу — у них платный лимит
+    if (isDex(a) && !force && a._data && a._data !== 'none'){
+      return Promise.resolve(a._data);
+    }
+    return resolve(a, r).catch(() => null);
+  }));
   results.forEach((d, i) => { list[i]._data = d || list[i]._data || 'none'; });
   render();
 
@@ -793,6 +832,10 @@ board.addEventListener('click', e => {
     if (act === 'left')  move(i, i - 1);
     if (act === 'right') move(i, i + 1);
     if (act === 'move')  openMoveMenu(btn, i);
+    if (act === 'rename'){
+      const v = window.prompt('Название плитки:', assets()[i].name);
+      if (v && v.trim()){ assets()[i].name = v.trim().slice(0, 40); persist(); render(); }
+    }
     if (act === 'del'){ assets().splice(i, 1); persist(); renderAll(); }
     return;
   }
@@ -911,6 +954,15 @@ async function addPair(){
     return;
   }
 
+  // имя для ончейн-пула вытаскиваем из самого пула, иначе на плитке адрес
+  if (data.venue === 'gt' && !addName.value.trim()){
+    const [net, poolAddr, side] = String(candidate.tickers[0]).split('/');
+    try{
+      const sym = await gtSymbol(net, poolAddr, side);
+      if (sym) candidate.name = sym;
+    }catch(e){ /* останется сокращённый адрес */ }
+  }
+
   candidate._data = data;
   assets().push(candidate);
   persist();
@@ -938,6 +990,8 @@ document.getElementById('add-close').addEventListener('click', () => {
 /* ============================================================
    РЕЖИМ ПРАВКИ, ЭКСПОРТ, СБРОС
    ============================================================ */
+document.getElementById('btn-refresh').addEventListener('click', () => refresh(true));
+
 const btnEdit = document.getElementById('btn-edit');
 btnEdit.addEventListener('click', () => {
   editing = !editing;
@@ -981,7 +1035,7 @@ for (const btn of document.querySelectorAll('.range button')){
     dropCache();          // кэш привязан к периоду
     uncacheData();
     render();
-    refresh();
+    refresh(true);
   });
 }
 
@@ -994,7 +1048,7 @@ if (cachedAt){
   const t = new Date(cachedAt).toLocaleTimeString('ru-RU', { hour:'2-digit', minute:'2-digit' });
   status.textContent = `из памяти · ${t}`;
 }
-refresh();
+refresh(true);          // при загрузке страницы тянем и ончейн-плитки
 
 setInterval(() => { if (!editing && document.visibilityState === 'visible') refresh(); }, 30000);
 
