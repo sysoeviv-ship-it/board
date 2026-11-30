@@ -266,6 +266,7 @@ const EXPLORER = {
 let token = null;       // { net, address, symbol, name }
 let pools = [];
 let pool = null;        // выбранный пул
+let wantPool = null;    // пул из адреса страницы — при переходе с плитки борда
 let tf = 'hour:1';
 let minVol = 0;
 let scope = 'pool';     // 'pool' — один пул, 'all' — все пулы с оборотом
@@ -610,7 +611,15 @@ async function openToken(net, address){
   $('sec-pools').hidden = false;
   $('pools-sub').textContent = pools.length ? `— ${pools.length}, по убыванию оборота за сутки` : '';
 
-  if (pools.length) selectPool(pools[0].address);
+  // пул, заданный в адресе (переход с плитки борда), иначе первый по обороту
+  let start = pools.length ? pools[0].address : null;
+  if (wantPool){
+    const hit = pools.find(p => String(p.address).toLowerCase() === wantPool.toLowerCase());
+    if (hit) start = hit.address;
+    wantPool = null;                       // только для первого открытия
+  }
+
+  if (start) selectPool(start);
   else {
     $('sec-chart').hidden = true;
     $('sec-trades').hidden = true;
@@ -918,6 +927,7 @@ drawKeyState();
 drawAutoState();
 drawChips();
 const params = new URLSearchParams(location.search);
+wantPool = params.get('pool') || null;
 if (params.get('token')){
   openToken(params.get('net') || 'eth', normAddr(params.get('token')));
 } else if (params.get('q')){

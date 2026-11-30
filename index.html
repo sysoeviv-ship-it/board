@@ -375,7 +375,8 @@ let range = '1D';
 let editing = false;
 
 const cloneAsset  = a => ({ rank:a.rank ?? null, name:a.name || a.tickers[0],
-                            tickers:[...a.tickers], venues:a.venues || null });
+                            tickers:[...a.tickers], venues:a.venues || null,
+                            token:a.token || null });   // адрес токена — только у ончейн-плиток
 const freshDefault = () => [{ name:'Все', assets: DEFAULTS.map(cloneAsset) }];
 const assets = () => lists[active].assets;
 
@@ -472,22 +473,32 @@ const QUOTES = ['USDT','USDC','USD1','FDUSD','USD','BTC','ETH'];
 const plainTicker = t => t.replace('_', '');
 const isDex = a => (a.venues && a.venues[0] === 'gt') || (a._hit && a._hit.venue === 'gt');
 
-/* Имя пула вида «SLVon / USDT 1%» — берём из него тикер нужной стороны,
-   чтобы на плитке стоял он, а не кусок адреса. Вызывается один раз,
-   при добавлении. */
-async function gtSymbol(net, poolAddr, side){
+/* Разовый запрос при добавлении ончейн-плитки: из имени пула
+   «SLVon / USDT 1%» достаём тикер нужной стороны, а из связей —
+   адрес самого токена, он нужен для ссылки на страницу пулов. */
+async function gtPoolInfo(net, poolAddr, side){
   const key = gtKey();
   const path = `/networks/${net}/pools/${poolAddr}`;
   const url = key
     ? GT_KEYED + path + '?x_cg_demo_api_key=' + encodeURIComponent(key)
     : GT_FREE + path;
+
   const res = await fetch(url);
   if (!res.ok) throw new Error('http ' + res.status);
-  const name = (await res.json())?.data?.attributes?.name || '';
+  const data = (await res.json())?.data || {};
+
+  const name = data.attributes?.name || '';
   const parts = name.split('/').map(s => s.trim()).filter(Boolean);
-  if (!parts.length) throw new Error('no name');
   const want = side === 'quote' ? parts[1] : parts[0];
-  return (want || '').split(/\s+/)[0];          // отбрасываем размер комиссии
+  const symbol = (want || '').split(/\s+/)[0];   // отбрасываем размер комиссии
+
+  const ref = side === 'quote'
+    ? data.relationships?.quote_token?.data
+    : data.relationships?.base_token?.data;
+  // идентификатор приходит как «bsc_0x…», сеть отрезаем
+  const token = ref ? String(ref.id).split('_').slice(1).join('_') : '';
+
+  return { symbol, token };
 }
 
 async function fetchCloses(venue, ticker, r){
@@ -585,11 +596,17 @@ function sparkline(closes, dir){
    Биржевые идут на TradingView; контракты Bybit называются там
    BYBIT:XAGUSDT.P, а не BYBITF:… — bybitf это внутреннее имя
    источника, биржи с таким именем нет.
-   Ончейн-плитки идут на GeckoTerminal: пулов DEX на TradingView
-   нет, а там график строится по тем же данным, что и плитка. */
-function tvLink(venue, ticker){
+   Ончейн-плитки идут на свою страницу пулов с заранее выбранным
+   пулом; если адрес токена неизвестен (плитка добавлена до того,
+   как я начал его сохранять) — на GeckoTerminal. */
+function tvLink(venue, ticker, tokenAddr){
   if (venue === 'gt'){
     const [net, poolAddr] = String(ticker).split('/');
+    if (tokenAddr){
+      return `./onchain.html?net=${encodeURIComponent(net)}`
+           + `&token=${encodeURIComponent(tokenAddr)}`
+           + `&pool=${encodeURIComponent(poolAddr)}`;
+    }
     return `https://www.geckoterminal.com/${net}/pools/${poolAddr}`;
   }
   const sym = plainTicker(ticker);
@@ -671,7 +688,7 @@ function render(){
     tile.dataset.i = i;
     tile.draggable = editing;
     if (d && d !== 'none' && !editing){
-      tile.href = tvLink(d.venue, d.ticker);
+      tile.href = tvLink(d.venue, d.ticker, a.token);
       tile.target = '_blank';
       tile.rel = 'noopener';
     }
@@ -954,13 +971,14 @@ async function addPair(){
     return;
   }
 
-  // имя для ончейн-пула вытаскиваем из самого пула, иначе на плитке адрес
-  if (data.venue === 'gt' && !addName.value.trim()){
+  // тикер и адрес токена для ончейн-плитки берём из самого пула
+  if (data.venue === 'gt'){
     const [net, poolAddr, side] = String(candidate.tickers[0]).split('/');
     try{
-      const sym = await gtSymbol(net, poolAddr, side);
-      if (sym) candidate.name = sym;
-    }catch(e){ /* останется сокращённый адрес */ }
+      const info = await gtPoolInfo(net, poolAddr, side);
+      if (info.symbol && !addName.value.trim()) candidate.name = info.symbol;
+      if (info.token) candidate.token = info.token;
+    }catch(e){ /* останется сокращённый адрес и ссылка на GeckoTerminal */ }
   }
 
   candidate._data = data;
