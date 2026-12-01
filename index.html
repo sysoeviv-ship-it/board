@@ -688,9 +688,14 @@ function render(){
     tile.dataset.i = i;
     tile.draggable = editing;
     if (d && d !== 'none' && !editing){
-      tile.href = tvLink(d.venue, d.ticker, a.token);
-      tile.target = '_blank';
-      tile.rel = 'noopener';
+      // проверяем исходную строку: tile.href вернул бы уже абсолютный адрес
+      const link = tvLink(d.venue, d.ticker, a.token);
+      tile.href = link;
+      // свои страницы — в этом же окне, чужие сайты — в новой вкладке
+      if (!link.startsWith('./')){
+        tile.target = '_blank';
+        tile.rel = 'noopener';
+      }
     }
 
     tile.innerHTML = `

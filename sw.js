@@ -2,7 +2,7 @@
    Кэшируем только статику. Котировки всегда идут в сеть —
    устаревшая цена хуже, чем её отсутствие. */
 
-const VERSION = 'board-v19';
+const VERSION = 'board-v20';
 const SHELL   = VERSION + '-shell';
 const FONTS   = VERSION + '-fonts';
 
